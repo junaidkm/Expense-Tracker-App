@@ -1,13 +1,8 @@
 import React, { useState } from 'react';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
-import { auth } from '../services/firebase';
+import { signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, sendEmailVerification, signInWithPopup } from 'firebase/auth';
+import { auth, googleProvider } from '../services/firebase';
 import { FaUserPlus, FaSignInAlt, FaEnvelope, FaLock, FaUser, FaWallet } from 'react-icons/fa';
-
-// Pre-seeded demo credentials (requires setup in Firebase console)
-const DEMO_USER = {
-  email: 'demo@wealthflow.com',
-  password: 'demo123'
-};
+import { FcGoogle } from 'react-icons/fc';
 
 export default function Auth() {
   const [isLogin, setIsLogin] = useState(true);
@@ -18,15 +13,6 @@ export default function Auth() {
   const [errors, setErrors] = useState({});
   const [generalError, setGeneralError] = useState('');
   const [loading, setLoading] = useState(false);
-
-  // Handle demo autofill
-  const handleDemoAutofill = () => {
-    setIsLogin(true);
-    setEmail(DEMO_USER.email);
-    setPassword(DEMO_USER.password);
-    setErrors({});
-    setGeneralError('');
-  };
 
   const parseFirebaseError = (error) => {
     console.warn("Firebase Auth Error:", error.code, error.message);
@@ -97,9 +83,26 @@ export default function Auth() {
         await updateProfile(userCredential.user, {
           displayName: name.trim()
         });
+        // Send verification email to the newly registered user
+        await sendEmailVerification(userCredential.user);
       }
     } catch (error) {
       setGeneralError(parseFirebaseError(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setGeneralError('');
+    setLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      console.warn("Google Sign-In Error:", error.code, error.message);
+      if (error.code !== 'auth/popup-closed-by-user') {
+        setGeneralError(parseFirebaseError(error));
+      }
     } finally {
       setLoading(false);
     }
@@ -264,13 +267,15 @@ export default function Auth() {
           <div className="flex-1 border-t border-slate-100 dark:border-slate-800/80 ml-3" />
         </div>
 
-        {/* Demo Button for Testers */}
+        {/* Google Sign In Button */}
         <button
-          onClick={handleDemoAutofill}
+          type="button"
+          onClick={handleGoogleSignIn}
           disabled={loading}
-          className="w-full py-3 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-indigo-600 dark:text-indigo-400 font-bold rounded-2xl transition-all duration-200 text-xs tracking-wider uppercase border border-slate-150 dark:border-slate-850 cursor-pointer mb-5 disabled:opacity-50"
+          className="w-full flex items-center justify-center space-x-2.5 py-3 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold rounded-2xl border border-slate-200 dark:border-slate-850 shadow-sm transition-all duration-200 text-sm cursor-pointer mb-5 disabled:opacity-50"
         >
-          Quick Demo Autofill
+          <FcGoogle className="w-5 h-5" />
+          <span>Continue with Google</span>
         </button>
 
         {/* Form Toggle Switch */}
