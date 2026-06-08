@@ -6,20 +6,68 @@ import TransactionForm from '../components/TransactionForm';
 import TransactionList from '../components/TransactionList';
 import SearchFilter from '../components/SearchFilter';
 import { FaSun, FaMoon, FaChartLine } from 'react-icons/fa';
-
-// Default seeded transactions for a beautiful initial experience for any user
-const SEED_TRANSACTIONS = [];
+import { db } from '../services/firebase';
+import {
+  collection,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+  query,
+  where,
+  onSnapshot,
+  getDocs,
+  writeBatch,
+  serverTimestamp
+} from 'firebase/firestore';
 
 export default function Dashboard({ currentUser, onLogout }) {
-  // Use a user-specific localStorage key to isolate transaction logs
-  const [transactions, setTransactions] = useLocalStorage(
-    `wealthflow_transactions_${currentUser?.uid || 'global'}`,
-    SEED_TRANSACTIONS
-  );
+  const [transactions, setTransactions] = useState([]);
+  const [loadingTransactions, setLoadingTransactions] = useState(true);
   const [darkMode, setDarkMode] = useLocalStorage('wealthflow_darkmode', false);
   const [editingTransaction, setEditingTransaction] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('all');
+
+  // Sync transactions with Firestore in real-time
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setLoadingTransactions(false);
+      return;
+    }
+
+    setLoadingTransactions(true);
+    const q = query(
+      collection(db, 'transactions'),
+      where('userId', '==', currentUser.uid)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const txList = snapshot.docs.map((doc) => ({
+          id: doc.id,
+          ...doc.data(),
+        }));
+        // Sort transactions in JS by date descending (and fallback to document ID or createdAt)
+        txList.sort((a, b) => {
+          const dateDiff = new Date(b.date) - new Date(a.date);
+          if (dateDiff !== 0) return dateDiff;
+          const aTime = a.createdAt?.seconds || 0;
+          const bTime = b.createdAt?.seconds || 0;
+          return bTime - aTime || b.id.localeCompare(a.id);
+        });
+        setTransactions(txList);
+        setLoadingTransactions(false);
+      },
+      (error) => {
+        console.error('Error fetching transactions from Firestore:', error);
+        setLoadingTransactions(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser?.uid]);
 
   // Handle dark mode toggle in html class
   useEffect(() => {
@@ -33,20 +81,38 @@ export default function Dashboard({ currentUser, onLogout }) {
   }, [darkMode]);
 
   // Operations
-  const handleFormSubmit = (data) => {
+  const handleFormSubmit = async (data) => {
     if (data.id) {
       // Edit mode
-      setTransactions(
-        transactions.map((tx) => (tx.id === data.id ? { ...tx, ...data } : tx))
-      );
-      setEditingTransaction(null);
+      try {
+        const docRef = doc(db, 'transactions', data.id);
+        await updateDoc(docRef, {
+          title: data.title,
+          amount: data.amount,
+          type: data.type,
+          date: data.date,
+          updatedAt: serverTimestamp(),
+        });
+        setEditingTransaction(null);
+      } catch (error) {
+        console.error('Error updating transaction in Firestore:', error);
+        alert('Failed to update transaction. Please try again.');
+      }
     } else {
       // Add mode
-      const newTransaction = {
-        ...data,
-        id: Date.now().toString(),
-      };
-      setTransactions([newTransaction, ...transactions]);
+      try {
+        await addDoc(collection(db, 'transactions'), {
+          userId: currentUser.uid,
+          title: data.title,
+          amount: data.amount,
+          type: data.type,
+          date: data.date,
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        console.error('Error adding transaction to Firestore:', error);
+        alert('Failed to add transaction. Please try again.');
+      }
     }
   };
 
@@ -56,17 +122,42 @@ export default function Dashboard({ currentUser, onLogout }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleDelete = (id) => {
-    setTransactions(transactions.filter((tx) => tx.id !== id));
-    if (editingTransaction?.id === id) {
-      setEditingTransaction(null);
+  const handleDelete = async (id) => {
+    try {
+      await deleteDoc(doc(db, 'transactions', id));
+      if (editingTransaction?.id === id) {
+        setEditingTransaction(null);
+      }
+    } catch (error) {
+      console.error('Error deleting transaction from Firestore:', error);
+      alert('Failed to delete transaction. Please try again.');
     }
   };
 
-  const handleClearAll = () => {
-    if (window.confirm('Are you sure you want to delete all transactions? This cannot be undone.')) {
-      setTransactions([]);
-      setEditingTransaction(null);
+  const handleClearAll = async () => {
+    if (
+      window.confirm(
+        'Are you sure you want to delete all transactions? This cannot be undone.'
+      )
+    ) {
+      try {
+        const q = query(
+          collection(db, 'transactions'),
+          where('userId', '==', currentUser.uid)
+        );
+        const snapshot = await getDocs(q);
+        if (snapshot.empty) return;
+
+        const batch = writeBatch(db);
+        snapshot.docs.forEach((doc) => {
+          batch.delete(doc.ref);
+        });
+        await batch.commit();
+        setEditingTransaction(null);
+      } catch (error) {
+        console.error('Error clearing transactions in Firestore:', error);
+        alert('Failed to clear transactions. Please try again.');
+      }
     }
   };
 
@@ -161,11 +252,20 @@ export default function Dashboard({ currentUser, onLogout }) {
 
           {/* List Widget */}
           <div className="lg:col-span-2">
-            <TransactionList
-              transactions={filteredTransactions}
-              onEdit={handleEdit}
-              onDelete={handleDelete}
-            />
+            {loadingTransactions ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-12 text-center transition-colors duration-300 flex flex-col items-center justify-center min-h-[300px]">
+                <div className="w-10 h-10 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin mb-4" />
+                <p className="text-xs font-bold text-slate-400 dark:text-slate-500 tracking-widest uppercase animate-pulse">
+                  Syncing logs...
+                </p>
+              </div>
+            ) : (
+              <TransactionList
+                transactions={filteredTransactions}
+                onEdit={handleEdit}
+                onDelete={handleDelete}
+              />
+            )}
           </div>
         </div>
       </main>
